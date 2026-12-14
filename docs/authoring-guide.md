@@ -308,7 +308,17 @@ bytes that come back are the same ones.
 Both screens print `SUM:nnn`, the XOR of everything written or read, and the
 save keeps that number in the header sector, with a checksum for every 256-byte
 sector alongside it. `DISK LOAD` checks each sector before it uses it, so a bad
-sector stops the load rather than producing a quietly wrong design:
+sector never becomes a quietly wrong design. If the copy it is reading turns out
+to be damaged it goes back to the copy the last save replaced, and the screen
+says which one you got:
+
+```
+DONE - PRESS A KEY
+SUM: 029
+SLOT A  -  PREVIOUS COPY
+```
+
+Only when both copies are bad does it give up:
 
 ![a load that refuses the media](images/load-failed.png)
 

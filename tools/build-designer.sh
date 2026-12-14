@@ -33,7 +33,25 @@ if [ "$SECTORS" -gt 128 ]; then
   echo "the header's sector table holds 128 entries, the image needs $SECTORS" >&2
   exit 1
 fi
+# A design lives in one of the two slots the source names, which must sit clear
+# of the tracks the boot sector loads the program from and inside the image.
+SLOT_A=$(awk '$1=="SLOT_A"{print $3; exit}' src/designer/designer.s)
+SLOT_B=$(awk '$1=="SLOT_B"{print $3; exit}' src/designer/designer.s)
+TRACKS=42
+if [ "$SECTORS" -le 16 ]; then PROG_LAST=4; SLOT_SPAN=0
+else PROG_LAST=$(( 4 + (SECTORS - 16 + 16) / 17 )); SLOT_SPAN=$(( (SECTORS - 16 + 16) / 17 )); fi
+SLOTA_LAST=$(( SLOT_A + SLOT_SPAN ))
+SLOTB_LAST=$(( SLOT_B + SLOT_SPAN ))
+if [ "$PROG_LAST" -ge "$SLOT_A" ]; then
+  echo "the program now runs to track $PROG_LAST, into slot A at $SLOT_A" >&2
+  exit 1
+fi
+if [ "$SLOTA_LAST" -ge "$SLOT_B" ] || [ "$SLOTB_LAST" -ge "$TRACKS" ]; then
+  echo "the slots reach track $SLOTA_LAST and $SLOTB_LAST: $SLOT_A and $SLOT_B must not overlap, and $TRACKS is the last track" >&2
+  exit 1
+fi
 echo "header: $LEN bytes, $SECTORS sectors, table fits"
+echo "slots: program to track $PROG_LAST, A $SLOT_A-$SLOTA_LAST, B $SLOT_B-$SLOTB_LAST"
 
 # src/designer/font.bin is a source file: the 1024-byte charset the app installs.
 bash tools/mktap.sh build/designer/designer.bin build/designer/designer.tap

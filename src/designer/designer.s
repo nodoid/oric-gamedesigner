@@ -3997,6 +3997,8 @@ disk_save:
 ; whole image. None of it sits inside the bytes it describes.
 DH_LEN = 6
 DH_SLOT = 254              ; where the design's start track lives in the header
+HDR_TRK = 4                ; the live header's track
+HDR_OLD = 36               ; the header of the copy a save replaced
 SLOT_A = 18                ; the two copies: a save always writes the other one
 SLOT_B = 26                  ; header bytes: length, signature
 ds_write:
@@ -4016,6 +4018,11 @@ dsc_b:
     lda #SLOT_B
 dsc_s:
     sta d_trk               ; the other slot, so a bad save leaves the old one
+    lda #HDR_OLD            ; keep the header being replaced, for the load
+    sta d_htrk
+    jsr ds_wbuf
+    lda #HDR_TRK
+    sta d_htrk
     lda #<_start
     sta src
     lda #>_start
@@ -4083,7 +4090,7 @@ dws_o:
     inc trk
     jmp dws_s
 dws_end:
-    lda #DT
+    lda d_htrk
     jsr dseek
     lda #DS
     sta $0312
@@ -4127,21 +4134,46 @@ dwh_c:
     jsr dwbyte              ; byte 255: the whole image's XOR
     rts
 
-; A = byte 254 of the header sector: the start track of the design already on
-; the media, or whatever a blank disk holds. No checking: ds_read does that.
-ds_cur:
-    lda #DT
+; Read track d_htrk sector 1 into dbuf, and write it back there.
+ds_rbuf:
+    lda d_htrk
     jsr dseek
     lda #DS
     sta $0312
     lda #$80                ; read sector
     sta $0310
-    ldx #DH_SLOT
-dsc_w:
+    ldx #0
+drb_l:
     jsr drbyte
-    dex
-    bne dsc_w
-    jsr drbyte
+    sta dbuf,x
+    inx
+    bne drb_l
+    rts
+
+ds_wbuf:
+    lda d_htrk
+    jsr dseek
+    lda #DS
+    sta $0312
+    lda #$a0                ; write sector
+    sta $0310
+    ldx #0
+dwb_l:
+    lda dbuf,x
+    sta tmp3
+    jsr dwbyte
+    inx
+    bne dwb_l
+    rts
+
+; A = byte 254 of the live header: the start track of the copy already on the
+; media, or whatever a blank disk holds. The header is left in dbuf; no checking
+; happens here, ds_read does that.
+ds_cur:
+    lda #HDR_TRK
+    sta d_htrk
+    jsr ds_rbuf
+    lda dbuf+DH_SLOT
     rts
 
 disk_load:
@@ -4166,16 +4198,60 @@ dl_ok:
     ldx #7
     ldy #6
     jsr putnum3
+    lda d_prev              ; and where the copy came from
+    bne dl_p
+    lda d_trk
+    cmp #SLOT_A
+    beq dl_a
+    PTXT 8, 2, s_slot_b
+    jmp dl_key
+dl_a:
+    PTXT 8, 2, s_slot_a
+    jmp dl_key
+dl_p:
+    lda d_trk
+    cmp #SLOT_A
+    beq dl_ap
+    PTXT 8, 2, s_slot_bp
+    jmp dl_key
+dl_ap:
+    PTXT 8, 2, s_slot_ap
+dl_key:
     jsr getkey
 dl_menu:
     jmp main_menu
 
-; Sector 1 carries the length, the signature and one XOR per payload sector, so
-; a sector is checked before its bytes are kept: read it into dbuf, compare it
-; with its table byte, then copy. Carry set means the load stopped.
+; The live header is track 4 sector 1 and the one it replaced is kept on track
+; 36. If the live copy does not come back whole, the previous one is tried, so a
+; save that went wrong costs nothing. Carry set means both failed.
 ds_read:
+    lda #HDR_TRK
+    sta d_htrk
+    lda #0
+    sta d_prev
+    jsr drs_one
+    bcc drs_ok
+    lda #HDR_OLD
+    sta d_htrk
+    lda #1
+    sta d_prev
+    jsr drs_one
+    bcc drs_ok
+    sec
+    rts
+drs_ok:
+    clc
+    rts
+
+drs_one:
     jsr drs_head
-    JCS drs_bad
+    bcs drs_one_x
+    jsr drs_copy
+drs_one_x:
+    rts
+
+; Copy the payload the header describes, one checked sector at a time.
+drs_copy:
     lda #<_start
     sta src
     lda #>_start
@@ -4249,7 +4325,7 @@ drs_bad:
 ; The header: length, "DSGN", one XOR per payload sector, then the whole
 ; image's XOR in the last byte of the sector.
 drs_head:
-    lda #DT
+    lda d_htrk
     jsr dseek
     lda #DS
     sta $0312
@@ -6024,6 +6100,10 @@ s_done:     .byte "DONE - PRESS A KEY",0
 s_sum:      .byte "SUM:",0
 s_dbad:     .byte "LOAD FAILED - BAD CHECKSUM",0
 s_dretry:   .byte "ESC GIVES UP  ANY KEY RETRIES",0
+s_slot_a:   .byte "SLOT A  -  THIS COPY",0
+s_slot_b:   .byte "SLOT B  -  THIS COPY",0
+s_slot_ap:  .byte "SLOT A  -  PREVIOUS COPY",0
+s_slot_bp:  .byte "SLOT B  -  PREVIOUS COPY",0
 s_name:     .byte "DESIGN",0
 s_type:     .byte "G GAME TYPE:",0
 s_tmaze:    .byte "MAZE",0
@@ -7438,6 +7518,9 @@ t63y:
     JNF dt_x4
     jsr ds_read            ; DISK LOAD
     JCS dt_x0              ; the checksum did not match the header
+    lda d_prev             ; the live copy is the one that came back
+    cmp #0
+    JIF dt_x0
     lda spr
     cmp #$a1
     JIF dt_x8
@@ -7496,6 +7579,9 @@ t63y:
     JNF dt_xa
     jsr ds_read             ; and that copy must be this design too
     JCS dt_xb
+    lda d_prev              ; still the live copy, not the one before
+    cmp #0
+    JIF dt_xb
     jsr script_sum
     lda tmp4
     cmp dt_exp
@@ -7541,39 +7627,71 @@ dt_bad:
     jmp tfail
 dt_ok:
 
-    ; 66: a whole sector of damage is refused. Each sector is checked before
-    ; its bytes are used, so the load stops and says the media is bad.
+    ; 66: damage the live copy, then the one before it. The first load falls
+    ; back to the previous design, because the header it replaced is still on
+    ; track 36; with both gone there is nothing left and the load has to stop.
     lda #66
     sta test_no
     lda d_trk               ; the copy the last save went to
+    sta dt_trk
     jsr dseek
     lda #2                  ; sector 2: its first 256 bytes
     sta $0312
     lda #$a0                ; write sector
     sta $0310
     ldx #0
-t65_w:
+t66_w:
     lda #$5a                ; junk, all of it
     sta tmp3
     jsr dwbyte
     inx
-    bne t65_w
+    bne t66_w
     jsr dt_fill             ; wipe RAM as well
     jsr ds_read
-    bcc t65_x1              ; the damaged image was accepted
-    lda spr                 ; nothing was written: the wipe is still there
-    cmp #$5a
-    JIF t65_x2
-    lda _start              ; and the program is the one it was running
-    cmp #$78
-    JIF t65_x2
+    JCS t66_x1              ; the older copy was not tried
+    lda d_prev
+    cmp #1
+    JIF t66_x1              ; and it did not say where it came from
+    lda spr                 ; the older copy is this design
+    cmp #$a1
+    JIF t66_x2
+    jsr script_sum
+    lda tmp4
+    cmp dt_exp
+    JIF t66_x3
+    lda d_trk               ; now the copy the load fell back to goes too
+    cmp dt_trk
+    JNF t66_x4              ; same slot: nothing was fallen back to
+    jsr dseek
+    lda #2
+    sta $0312
+    lda #$a0
+    sta $0310
+    ldx #0
+t66_w2:
+    lda #$5a
+    sta tmp3
+    jsr dwbyte
+    inx
+    bne t66_w2
+    jsr ds_read
+    bcc t66_x5              ; with both gone the load has to stop
     jmp dt_ok2
-t65_x1:
-    lda #81
-    jmp t65_bad
-t65_x2:
-    lda #82
-t65_bad:
+t66_x1:
+    lda #86
+    jmp t66_bad
+t66_x2:
+    lda #87
+    jmp t66_bad
+t66_x3:
+    lda #88
+    jmp t66_bad
+t66_x4:
+    lda #89
+    jmp t66_bad
+t66_x5:
+    lda #90
+t66_bad:
     sta test_no
     jmp tfail
 dt_ok2:
@@ -7871,6 +7989,9 @@ d_chk:      .res 1            ; the XOR the header on the media carries
 d_acc:      .res 1            ; the XOR of the sector in hand
 d_idx:      .res 1            ; which payload sector
 d_trk:      .res 1            ; the track the live copy starts on
+d_htrk:     .res 1            ; the track the header is being read from
+d_prev:     .res 1            ; 1 = this load fell back to the older copy
+
 d_cnt:      .res 1            ; how many table bytes the header carries
 
 .segment "BSS"

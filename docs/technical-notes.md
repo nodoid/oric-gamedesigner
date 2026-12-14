@@ -226,7 +226,10 @@ and `$7F` (all off) for that reason.
 2. `ca65`/`ld65` assemble and link `src/designer/designer.s` at `$0500`, then
    read the `.lbl` back to check the disk header: the length `dhead_init` carries
    must be `enddata-_start`, and the per-sector table must still fit in the
-   header sector. The build stops with an explanation if either is wrong.
+   header sector. It also works out the tracks the image needs and stops if the
+   program would reach slot A at track 18, if the two slots would meet, or if
+   slot B would run past track 41. The build stops with an explanation, and it
+   prints `slots: program to track 10, A 18-24, B 26-32`.
 3. `tools/mktap.sh` wraps the binary in a TAP: three `$16` leader bytes, a `$24`
    sync, a 9-byte header (type `$80`, autorun `$C7`, end and start addresses),
    the NUL-terminated name and the data.
@@ -389,24 +392,32 @@ transfer code, not a copy of it.
 | track 0 sector 3 | the DOS build's directory |
 | tracks 4-10 | the designer program, in `designer.dsk` |
 | track 4 sector 1 | the design header, rewritten by every save |
-| tracks 18-24 | slot A: a design, 116 sectors from track 18 sector 2 |
+| track 36 sector 1 | the header of the copy the last save replaced |
+| tracks 18-24 | slot A: a design, 117 sectors from track 18 sector 2 |
 | tracks 26-32 | slot B: the same, from track 26 sector 2 |
 
 The header is 6 bytes (length, `"DSGN"`), one XOR per payload sector, filler,
 byte 254 with the start track of the live copy and byte 255 with the whole
-image's XOR. A save reads byte 254 to see which slot is live, writes the payload
-into the other one, and rewrites the header last. A save that stops before that
-point leaves the old header pointing at the old copy, which is still intact:
-press `0` and the previous design comes back. That is the undo, and it is why
-check 65 saves twice and requires the second save to take the other slot.
+image's XOR. A save reads byte 254 to see which slot is live, copies the header
+it is about to replace to track 36, writes the payload into the other slot, and
+rewrites the live header last. A save that stops before that point leaves the
+old header pointing at the old copy, which is still intact: press `0` and the
+previous design comes back. That is the undo, and it is why check 65 saves twice
+and requires the second save to take the other slot.
+
+`DISK LOAD` uses the copy on track 36 as well: it reads the live header, checks
+every sector, and if any of it is missing or damaged it starts again from the
+older header and the slot that describes. Only when both copies are bad does it
+say `LOAD FAILED`. The screen prints `SLOT A`/`SLOT B` and `THIS COPY` or
+`PREVIOUS COPY`, so a fallback is visible rather than silent.
 
 Check 65 compiles a design with a counter, an `AT` threshold, a plain `SPAWN` and
 a `LEVEL 3 SPAWN`, stamps `$a1` and `$b2` at both ends of the sprite, tile and
 map areas, keeps the XOR of the script text, saves, keeps the XOR of the whole
 image, fills `spr..enddata` with `$5a`, reads the design back, and then compares
 the text, `thr_set`/`thr_val`, both of level 3's spawn cells, the six stamped
-graphics bytes and the image XOR. A save writes `enddata-_start` = 29,556 bytes,
-`$0500..$7873` including BSS: the copy the load puts back is byte-identical to
+graphics bytes and the image XOR. A save writes `enddata-_start` = 29,862 bytes,
+`$0500..$79a5` including BSS: the copy the load puts back is byte-identical to
 the running code, which is why a self-overwriting load is safe here — and why the
 earlier attempt, which read a *pristine* image over the code, crashed: the BSS
 half of it is not on the media, so the load zeroed the program's variables and
@@ -429,23 +440,26 @@ repeats the comparison inside the running image, so a number typed in by hand
 fails the self test as well as the build.
 
 That per-sector table is what lets `DISK LOAD` read the design **once**: a sector
-goes into `dbuf`, its XOR is compared with its
-table byte, and only a matching sector is copied over the image. The table and
-the buffer live at `$7C00`, outside `_start..enddata`, so a load cannot write
+goes into `dbuf`, its XOR is compared with its table byte, and only a matching
+sector is copied over the image. The table and
+the buffer live at `$7E00`, outside `_start..enddata`, so a load cannot write
 over them while it runs — which is also why they are not in the `RAM` memory
 area of `designer.cfg` but in `BUF`.
 
-A mismatch stops the load there and prints `LOAD FAILED - BAD CHECKSUM`, with
-`ESC` for the menu and any other key for another go. Sectors before the bad one
-are already in place; they came from the same media and hold the same program,
-so the machine keeps running long enough to say what went wrong.
+A mismatch stops that copy there, and the load starts again from the header on
+track 36. Only when both copies are bad does the screen print `LOAD FAILED - BAD
+CHECKSUM`, with `ESC` for the menu and any other key for another go. Sectors
+before the bad one are already in place; they came from the same media and hold
+the same program, so the machine keeps running long enough to say what went
+wrong.
 
 ![a load that refuses the media](images/load-failed.png)
 
-Check 66 (`disktest.dsk` only) covers the refusal: it writes a whole sector of
-`$5a` over the live copy's first sector, wipes RAM, loads, and requires carry to come back
-set with `spr` still holding the wipe and `_start` still holding its first
-instruction.
+Check 66 (`disktest.dsk` only) covers both halves of that. It writes a whole
+sector of `$5a` over the live copy, wipes RAM and loads: the load has to fall
+back to track 36, bring the design and its script back, and say `PREVIOUS COPY`.
+Then it writes the same junk over the older copy as well and loads again: now
+carry has to come back set, because there is nothing left to load.
 
 Demos 6 and 7 exist so those screens can be looked at without a key press:
 `savedisk.dsk` boots to `DISK SAVE`, and `loaddisk.dsk` saves and then shows
