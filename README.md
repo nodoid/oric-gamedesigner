@@ -223,7 +223,9 @@ from sector 2, wrapping to the next track after sector 17. A design lives in one
 of two slots, tracks 18 and 26, and every save writes the other one, so a save
 that goes wrong leaves the previous design where it was; the header it replaced
 is kept on track 36, so `DISK LOAD` falls back to that older copy when the live
-one is damaged, and says which copy it came from. The design is saved
+one is damaged, and says which copy it came from. If both headers are gone, `S`
+on the failure screen reads the slots anyway, after checking the copy begins
+with the running program, and labels what it found `UNVERIFIED`. The design is saved
 with whole-sector reads and writes only; Oricutron's `microdis.rom` boots the
 generated image with this same code.
 
@@ -316,7 +318,9 @@ checks each sector before it uses it, so a bad one prints `LOAD FAILED - BAD
 CHECKSUM` and offers `ESC` for the menu or any other key for another go, instead
 of a quietly wrong design. A sixty-sixth check damages the live copy and requires
 the load to fall back to the copy the save replaced and say `PREVIOUS COPY`, then
-damages that one too and requires the refusal.
+damages that one too and requires the refusal. A sixty-seventh check wipes both
+header sectors and requires `S` to read the design back out of its slot, and a
+slot that does not begin with this program to be refused.
 
 Two more disk images boot straight into those screens, so they can be looked at
 without pressing a key:

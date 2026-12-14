@@ -229,7 +229,7 @@ and `$7F` (all off) for that reason.
    header sector. It also works out the tracks the image needs and stops if the
    program would reach slot A at track 18, if the two slots would meet, or if
    slot B would run past track 41. The build stops with an explanation, and it
-   prints `slots: program to track 10, A 18-24, B 26-32`.
+   prints `slots: program to track 11, A 18-25, B 26-33`.
 3. `tools/mktap.sh` wraps the binary in a TAP: three `$16` leader bytes, a `$24`
    sync, a 9-byte header (type `$80`, autorun `$C7`, end and start addresses),
    the NUL-terminated name and the data.
@@ -289,8 +289,9 @@ map, sets `test_ptr`/`test_frames`, calls the engine, and compares the state
 `FAIL`, the test number and the state values to the screen. When the tests passed
 in a run, the diagnostics stayed: they only appear on failure.
 
-There are sixty-four in the tape and disk builds; the sixty-fifth and sixty-sixth
-live only in `disktest.dsk` (see Verifying), because they need the controller. The first six
+There are sixty-four in the tape and disk builds; the sixty-fifth, sixty-sixth
+and sixty-seventh live only in `disktest.dsk` (see Verifying), because they need
+the controller. The first six
 cover the engines' play (maze movement and
 pickups, level advance, runner jump and landing, goal advance, invade firing, a
 bullet kill), 7-10 cover the script (the parser reading every keyword including
@@ -390,11 +391,11 @@ transfer code, not a copy of it.
 | track 0 sector 1 | the `"SEDORIC "` name the boot EPROM checks before it runs anything |
 | track 0 sector 2 | the 256-byte boot sector (`boot.s`) |
 | track 0 sector 3 | the DOS build's directory |
-| tracks 4-10 | the designer program, in `designer.dsk` |
+| tracks 4-11 | the designer program, in `designer.dsk` |
 | track 4 sector 1 | the design header, rewritten by every save |
 | track 36 sector 1 | the header of the copy the last save replaced |
-| tracks 18-24 | slot A: a design, 117 sectors from track 18 sector 2 |
-| tracks 26-32 | slot B: the same, from track 26 sector 2 |
+| tracks 18-25 | slot A: a design, 119 sectors from track 18 sector 2 |
+| tracks 26-33 | slot B: the same, from track 26 sector 2 |
 
 The header is 6 bytes (length, `"DSGN"`), one XOR per payload sector, filler,
 byte 254 with the start track of the live copy and byte 255 with the whole
@@ -404,6 +405,10 @@ rewrites the live header last. A save that stops before that point leaves the
 old header pointing at the old copy, which is still intact: press `0` and the
 previous design comes back. That is the undo, and it is why check 65 saves twice
 and requires the second save to take the other slot.
+
+Every seek waits for the controller's busy bit before it is issued (`dwait`):
+the standby header is written straight after the read that fetched the live one,
+and a command sent while a sector is still finishing is dropped.
 
 `DISK LOAD` uses the copy on track 36 as well: it reads the live header, checks
 every sector, and if any of it is missing or damaged it starts again from the
@@ -416,8 +421,8 @@ a `LEVEL 3 SPAWN`, stamps `$a1` and `$b2` at both ends of the sprite, tile and
 map areas, keeps the XOR of the script text, saves, keeps the XOR of the whole
 image, fills `spr..enddata` with `$5a`, reads the design back, and then compares
 the text, `thr_set`/`thr_val`, both of level 3's spawn cells, the six stamped
-graphics bytes and the image XOR. A save writes `enddata-_start` = 29,862 bytes,
-`$0500..$79a5` including BSS: the copy the load puts back is byte-identical to
+graphics bytes and the image XOR. A save writes `enddata-_start` = 30,266 bytes,
+`$0500..$7b39` including BSS: the copy the load puts back is byte-identical to
 the running code, which is why a self-overwriting load is safe here — and why the
 earlier attempt, which read a *pristine* image over the code, crashed: the BSS
 half of it is not on the media, so the load zeroed the program's variables and
@@ -442,7 +447,7 @@ fails the self test as well as the build.
 That per-sector table is what lets `DISK LOAD` read the design **once**: a sector
 goes into `dbuf`, its XOR is compared with its table byte, and only a matching
 sector is copied over the image. The table and
-the buffer live at `$7E00`, outside `_start..enddata`, so a load cannot write
+the buffer live at `$8200`, outside `_start..enddata`, so a load cannot write
 over them while it runs — which is also why they are not in the `RAM` memory
 area of `designer.cfg` but in `BUF`.
 
@@ -460,6 +465,26 @@ sector of `$5a` over the live copy, wipes RAM and loads: the load has to fall
 back to track 36, bring the design and its script back, and say `PREVIOUS COPY`.
 Then it writes the same junk over the older copy as well and loads again: now
 carry has to come back set, because there is nothing left to load.
+
+### Reading a disk with no header at all
+
+Both headers live in one sector each, so a scratched track 4 sector 1 can take
+out the live header and, on a disk saved only once, the copy on track 36 is
+garbage. The payload in the slots is untouched, and it is still worth reading.
+`S` on the `LOAD FAILED` screen does that: `ds_salvage` reads the first sector of
+a slot with no header and compares its first 16 bytes (`SALV_PROBE`) with the
+first 16 bytes of the running program. Only a copy of this exact build gets past
+that, and the sector count is not on the media, so the rest of the slot is read
+unchecked and the screen says `SALVAGED - NO HEADER`, the XOR of what came back
+and `SLOT A/B - UNVERIFIED`. A save a week later is the cure: it writes a fresh
+header with a fresh table, whichever slot it lands in.
+
+Check 67 (`disktest.dsk` only) covers it: a save, then `$5a` over both header
+sectors, then a salvage that has to bring the design and its script back from the
+slot it went to, and a salvage of the *other* slot, whose first sector is the
+junk the previous check wrote, which has to be refused.
+
+![a design salvaged with no header on the media](images/salvaged.png)
 
 Demos 6 and 7 exist so those screens can be looked at without a key press:
 `savedisk.dsk` boots to `DISK SAVE`, and `loaddisk.dsk` saves and then shows

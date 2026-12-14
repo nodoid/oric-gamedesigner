@@ -303,6 +303,7 @@ the same on screen:
 | 64 | the length and signature a save writes into a header are the ones this build actually needs, so a hand-typed number cannot drift |
 | 65 | `disktest.dsk` only, with a controller: `DISK SAVE` then `DISK LOAD` returns the text, the `AT` threshold, both level 3 spawn cells, the stamped sprite, tile and map bytes and the image checksum, and a second save takes the other slot and loads back the same |
 | 66 | `disktest.dsk` only: a whole sector of junk over the live copy makes the load fall back to the copy the save replaced (and say so), and with the older copy damaged too it is refused — each sector's checksum is compared before its bytes are used |
+| 67 | `disktest.dsk` only: with junk over both header sectors the design is still recovered from its slot, and a slot that does not begin with this program is refused |
 
 ## Files
 

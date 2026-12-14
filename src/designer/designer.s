@@ -3949,6 +3949,9 @@ DS = 1
 ; command takes the track in the data register and reports busy in status bit
 ; 0 until the head has arrived.
 dseek:
+    pha                     ; the controller finishes the last sector first:
+    jsr dwait               ; a command sent while it is busy is lost
+    pla
     cmp $0311               ; already there?
     beq dskd
     sta $0313
@@ -3962,6 +3965,19 @@ dskw:
     dex
     bne dskw
 dskd:
+    rts
+
+; Wait, with a bound, for the busy bit to clear: bit 0 of the status register.
+dwait:
+    ldx #0
+    lda #$00
+dw_l:
+    lda $0310
+    and #$01
+    beq dw_d
+    dex
+    bne dw_l
+dw_d:
     rts
 
 ; DRQ is bit 7 of $0318: clear means the controller has a byte ready.
@@ -4176,19 +4192,93 @@ ds_cur:
     lda dbuf+DH_SLOT
     rts
 
+; The media holds two slots but no header at all: read whichever one begins
+; with the first bytes of this program, and say what that is worth.
+SALV_PROBE = 16
+ds_salvage:
+    sta d_trk
+    lda #0
+    sta d_prev
+    lda #1
+    sta d_salv
+    lda d_trk
+    jsr dseek
+    lda #(DS+1)             ; sector 2: the start of the copy
+    sta $0312
+    lda #$80                ; read sector
+    sta $0310
+    ldx #0
+dss_r:
+    jsr drbyte
+    sta dbuf,x
+    inx
+    bne dss_r
+    ldx #0
+dss_p:
+    lda dbuf,x              ; does it begin with the program we are running?
+    cmp _start,x
+    JIF dss_bad
+    inx
+    cpx #SALV_PROBE
+    bne dss_p
+    jsr drs_copy            ; then the rest of it, unchecked
+    php
+    lda #0
+    sta d_salv
+    plp
+    rts
+dss_bad:
+    lda #0
+    sta d_salv
+    sec
+    rts
+
 disk_load:
     jsr cls
 dl_try:
     PTXT 2, 2, s_dload
     jsr ds_read
-    bcc dl_ok
+    JCC dl_ok
+dl_bad:
     PTXT 4, 2, s_dbad
     PTXT 6, 2, s_dretry
+    PTXT 8, 2, s_dsalv
     jsr getkey
     K 1, $10                ; ESC gives up, anything else has another go
     JIF dl_menu
+    K 6, $40                ; 'S': the header is gone, try the slots anyway
+    JIF dl_salv
     jsr cls
     jmp dl_try
+dl_salv:
+    lda #SLOT_A
+    jsr ds_salvage
+    bcc dl_salv_ok
+    lda #SLOT_B
+    jsr ds_salvage
+    bcc dl_salv_ok
+    jsr cls
+    PTXT 2, 2, s_dload
+    jmp dl_bad
+dl_salv_ok:
+    jsr cls
+    jsr copyfont
+    jsr install_tiles
+    PTXT 4, 2, s_salv
+    jsr ds_sum              ; the XOR of what came back
+    PTXT 6, 2, s_sum
+    lda d_sum
+    ldx #7
+    ldy #6
+    jsr putnum3
+    lda d_trk
+    cmp #SLOT_A
+    beq dl_sa
+    PTXT 8, 2, s_slvb
+    jmp dl_key
+dl_sa:
+    PTXT 8, 2, s_slva
+    jmp dl_key
 dl_ok:
     jsr copyfont
     jsr install_tiles
@@ -4225,6 +4315,8 @@ dl_menu:
 ; 36. If the live copy does not come back whole, the previous one is tried, so a
 ; save that went wrong costs nothing. Carry set means both failed.
 ds_read:
+    lda #0
+    sta d_salv
     lda #HDR_TRK
     sta d_htrk
     lda #0
@@ -4283,10 +4375,13 @@ drs_b:
     sta d_acc
     inx
     bne drs_b
+    lda d_salv
+    bne drs_cok             ; no header to compare it with
     ldy d_idx
     lda d_acc
     cmp dtbl,y              ; does this sector match the header?
     bne drs_bad
+drs_cok:
     ldy #0
 drs_c:
     lda rem
@@ -6099,7 +6194,11 @@ s_saved:    .byte "DONE - PRESS A KEY",0
 s_done:     .byte "DONE - PRESS A KEY",0
 s_sum:      .byte "SUM:",0
 s_dbad:     .byte "LOAD FAILED - BAD CHECKSUM",0
-s_dretry:   .byte "ESC GIVES UP  ANY KEY RETRIES",0
+s_dretry:   .byte "ESC GIVES UP  OTHERS RETRY",0
+s_dsalv:    .byte "S SALVAGES THE SLOTS ANYWAY",0
+s_salv:     .byte "SALVAGED - NO HEADER",0
+s_slva:     .byte "SLOT A  -  UNVERIFIED",0
+s_slvb:     .byte "SLOT B  -  UNVERIFIED",0
 s_slot_a:   .byte "SLOT A  -  THIS COPY",0
 s_slot_b:   .byte "SLOT B  -  THIS COPY",0
 s_slot_ap:  .byte "SLOT A  -  PREVIOUS COPY",0
@@ -7695,6 +7794,52 @@ t66_bad:
     sta test_no
     jmp tfail
 dt_ok2:
+
+    ; 67: with no header on the media at all the slots are still readable, but
+    ; only a copy that begins with this program is taken.
+    lda #67
+    sta test_no
+    jsr ds_write            ; a known copy, in whichever slot is free
+    lda d_trk
+    sta dt_trk
+    lda #HDR_TRK            ; then both headers go
+    jsr dt_kill
+    lda #HDR_OLD
+    jsr dt_kill
+    jsr dt_fill
+    lda dt_trk
+    jsr ds_salvage
+    JCS t67_x1              ; the copy was not read at all
+    lda spr
+    cmp #$a1
+    JIF t67_x2              ; the salvage did not bring the design back
+    jsr script_sum
+    lda tmp4
+    cmp dt_exp
+    JIF t67_x2
+    lda dt_trk              ; the other slot is junk: it must be refused
+    cmp #SLOT_A
+    beq t67_b
+    lda #SLOT_A
+    jmp t67_s
+t67_b:
+    lda #SLOT_B
+t67_s:
+    jsr ds_salvage
+    JCC t67_x3              ; junk was taken for a design
+    jmp dt_ok3
+t67_x1:
+    lda #91
+    jmp t67_bad
+t67_x2:
+    lda #92
+    jmp t67_bad
+t67_x3:
+    lda #93
+t67_bad:
+    sta test_no
+    jmp tfail
+dt_ok3:
 .endif
 
 
@@ -7768,6 +7913,22 @@ t_hang2:
 .ifdef DISK_TEST
 ; Write a pattern over spr..enddata, so the reload has something to undo: that
 ; covers the sprites, the tiles, the maps and the script, not just the counters.
+; A = track: put 256 bytes of junk over its first sector.
+dt_kill:
+    jsr dseek
+    lda #DS
+    sta $0312
+    lda #$a0                ; write sector
+    sta $0310
+    ldx #0
+dtk_l:
+    lda #$5a
+    sta tmp3
+    jsr dwbyte
+    inx
+    bne dtk_l
+    rts
+
 dt_fill:
     lda #<spr
     sta dst
@@ -7991,6 +8152,7 @@ d_idx:      .res 1            ; which payload sector
 d_trk:      .res 1            ; the track the live copy starts on
 d_htrk:     .res 1            ; the track the header is being read from
 d_prev:     .res 1            ; 1 = this load fell back to the older copy
+d_salv:     .res 1            ; 1 = a slot is being read with no header
 
 d_cnt:      .res 1            ; how many table bytes the header carries
 

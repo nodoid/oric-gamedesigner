@@ -323,11 +323,26 @@ Only when both copies are bad does it give up:
 ![a load that refuses the media](images/load-failed.png)
 
 `ESC` gives up and returns to the menu; any other key tries the disk again, which
-is usually all a dusty disk needs.
+is usually all a dusty disk needs. `S` is the way out of a disk whose header
+sector is gone: it reads the slots with no header at all, after checking that the
+copy begins with this very program, and shows what it found.
+
+![a design salvaged from a headerless disk](images/salvaged.png)
+
+`UNVERIFIED` is the honest part: without a header there is no table to check the
+rest of the copy against, so a save that died half way could bring back a design
+mixed with the one before it. If the header was merely damaged — the usual case,
+since a save writes it last — the copy is exactly right. Look at the script and
+the graphics before saving over anything, and save once to give the disk a fresh
+header.
 
 Saving never touches track 4, where the boot sector reads the designer from, so
 a disk-booted designer can keep saving to the same disk it booted from. The two
 slots mean the copy you saved before last is still there until the next save.
+
+One thing no salvage can do: if the *machine* has been switched off, the design
+that was in RAM is gone, so recover from the disk (`0`, then `S`) rather than
+retyping anything.
 
 The three tapes in `build/designer/` (`maze.tap`, `run.tap`, `invade.tap`) are
 exactly this: the designer binary built with the sample design baked in and the
