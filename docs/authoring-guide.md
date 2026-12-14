@@ -302,10 +302,14 @@ save writes a header sector on track 4 followed by the whole running image; the
 load reads it back over the program, which is safe because the bytes that go out
 and the bytes that come back are the same ones.
 
-Both screens print `SUM:nnn`, the XOR of everything written or read. Note the
-number when you save, then check that `0` prints the same one: `DISK LOAD`
-verifies nothing, so a bad sector arrives without complaint and the checksum
-comparison is the only warning you get.
+Both screens print `SUM:nnn`, the XOR of everything written or read, and the
+save keeps that number in the header sector. `DISK LOAD` reads the design twice:
+once to check the sum, and again to put it in place only when it matches, so a
+bad sector stops the load rather than producing a quietly wrong design:
+
+![a load that refuses the media](images/load-failed.png)
+
+That is also why loading takes about twice as long as writing the same design.
 
 Track 4 is also where the boot sector reads the designer from, so `9` on a
 disk-booted designer overwrites the program it is running from — keep the

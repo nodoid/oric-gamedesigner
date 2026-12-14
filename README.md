@@ -305,11 +305,12 @@ it with `DISK SAVE`, overwrite the whole copy in RAM, load it back with `DISK
 LOAD`, and compare the text, the threshold, both spawn cells, the stamped
 graphics bytes and the XOR of the image with what went out.
 
-`DISK SAVE` and `DISK LOAD` each print that XOR as `SUM:nnn`. Saving, loading and
-seeing the same number twice is the check someone at a real 3" drive can make
-for themselves, because loading verifies nothing: a sixty-fifth check flips one
-byte on track 4 and shows it coming back flipped, with a `SUM` that no longer
-matches the save screen's.
+`DISK SAVE` and `DISK LOAD` each print that XOR as `SUM:nnn`, and the save keeps
+it in the header sector. The load reads the design twice: once to check the sum,
+and again to put it in place only if it matches, so a bad sector prints `LOAD
+FAILED - BAD CHECKSUM` instead of a quietly wrong design. A sixty-fifth check
+writes a whole sector of junk over track 4 and requires exactly that refusal,
+with RAM left untouched.
 
 Two more disk images boot straight into those screens, so they can be looked at
 without pressing a key:
@@ -385,10 +386,10 @@ Limitations:
   ghosts' hit test;
 - real media are untested: the disk is verified to boot under Oricutron's real
   `microdis.rom`, and a whole design — sprites, tiles, maps and script — pushed
-  through `DISK SAVE` then `DISK LOAD` comes back unchanged, checksum and all
-  (`disktest.dsk`), but all of that is the emulated controller and no save has
-  been made to a real 3" disk (Oricutron could not be driven by synthetic
-  keystrokes here);
+  through `DISK SAVE` then `DISK LOAD` comes back unchanged, checksum and all,
+  with a damaged sector refused (`disktest.dsk`), but all of that is the
+  emulated controller and no save has been made to a real 3" disk (Oricutron
+  could not be driven by synthetic keystrokes here);
 - the sound preview plays one note per step with the stored volume and
   tone/noise choice; there is no envelope, vibrato or per-step duration;
 

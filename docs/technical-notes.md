@@ -382,8 +382,8 @@ a `LEVEL 3 SPAWN`, stamps `$a1` and `$b2` at both ends of the sprite, tile and
 map areas, keeps the XOR of the script text, saves, keeps the XOR of the whole
 image, fills `spr..enddata` with `$5a`, reads the design back, and then compares
 the text, `thr_set`/`thr_val`, both of level 3's spawn cells, the six stamped
-graphics bytes and the image XOR. A save writes `enddata-_start` = 29,159 bytes,
-`$0500..$76e6` including BSS: the copy the load puts back is byte-identical to
+graphics bytes and the image XOR. A save writes `enddata-_start` = 29,312 bytes,
+`$0500..$777f` including BSS: the copy the load puts back is byte-identical to
 the running code, which is why a self-overwriting load is safe here — and why the
 earlier attempt, which read a *pristine* image over the code, crashed: the BSS
 half of it is not on the media, so the load zeroed the program's variables and
@@ -394,19 +394,27 @@ result as `SUM:nnn`:
 
 ![the disk save screen](images/disk-save.png)
 
-The number is not stored on the media (a header byte that described the bytes it
-sits in would have to describe itself), so it is a comparison rather than a
-check: save, note the number, load, and the same number means the image came
-back whole. Walking 29,159 bytes adds a pause of roughly a second to either
-screen, to the save's much longer write and the load's read.
+The number is kept on the media too: the save writes it into the last byte of
+the header sector — 6 header bytes, 249 filler, byte 255 the checksum. It lives
+in the header, never inside the image it describes, so it does not have to
+describe the byte it sits in; that self-reference is what had kept a checksum
+off the media before.
 
-There is no verification, and check 65 (`disktest.dsk` only) shows what that
-means: it rewrites track 4 sector 2 with the image's first 256 bytes but the
-first one flipped to `$11`, wipes RAM, loads, and finds `$11` at `_start` with
-every other sector restored. `DISK LOAD` copies what the header says and trusts
-every byte of it, so a bad sector produces a quietly wrong design, and the only
-warning anybody gets is a `SUM` that does not match the one the save printed.
-That is why the number is on both screens rather than buried in a menu.
+`DISK LOAD` therefore walks the payload **twice**. The first pass adds up the XOR
+without storing anything; the second stores it only if that number matches byte
+255, the length and the `DSGN` signature describe this program. A mismatch
+prints `LOAD FAILED - BAD CHECKSUM` and leaves RAM — including the code the load
+would otherwise have written over — exactly as it was. The alternative, checking
+after the copy, would notice a bad sector only once the program had already been
+replaced by it. Walking 29,312 bytes adds a pause of roughly a second to either
+screen, next to the longer write and the doubled read.
+
+![a load that refuses the media](images/load-failed.png)
+
+Check 65 (`disktest.dsk` only) covers the refusal: it writes a whole sector of
+`$5a` over track 4 sector 2, wipes RAM, loads, and requires carry to come back
+set with `spr` still holding the wipe and `_start` still holding its first
+instruction.
 
 Demos 6 and 7 exist so those screens can be looked at without a key press:
 `savedisk.dsk` boots to `DISK SAVE`, and `loaddisk.dsk` saves and then shows

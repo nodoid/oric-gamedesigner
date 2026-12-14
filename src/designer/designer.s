@@ -3981,8 +3981,7 @@ drbyte:
 disk_save:
     jsr cls
     PTXT 2, 2, s_dsave
-    jsr ds_write
-    jsr ds_sum               ; the XOR of the image that just went out
+    jsr ds_write             ; leaves the image's XOR in d_sum
     PTXT 4, 2, s_done
     PTXT 6, 2, s_sum
     lda d_sum
@@ -3993,14 +3992,19 @@ disk_save:
     jmp main_menu
 
 ; The media half, without the menu screens: the self test drives this directly.
+; Sector 1 is the header: length, signature, filler, and the XOR of the image
+; in the last byte. The checksum sits in the header, never inside the bytes it
+; describes, so it does not have to describe itself.
+DH_LEN = 6                  ; header bytes: length, signature
 ds_write:
     ldx #0
 dsc_i:
     lda dhead_init,x        ; length and signature live in RODATA
     sta dhead,x
     inx
-    cpx #6
+    cpx #DH_LEN
     bne dsc_i
+    jsr ds_sum              ; how the image will read on the other side
     lda #DT
     jsr dseek
     lda #DS
@@ -4013,15 +4017,18 @@ dws_h:
     sta tmp3
     jsr dwbyte
     inx
-    cpx #6
+    cpx #DH_LEN
     bne dws_h
     lda #0
-    ldy #250
+    ldy #249
 dws_hz:
     sta tmp3
     jsr dwbyte
     dey
     bne dws_hz
+    lda d_sum
+    sta tmp3
+    jsr dwbyte              ; byte 255: the checksum
     lda #<_start
     sta src
     lda #>_start
@@ -4085,19 +4092,44 @@ disk_load:
     jsr cls
     PTXT 2, 2, s_dload
     jsr ds_read
-    jsr ds_sum               ; the XOR of the image that just came back
+    bcs dl_bad              ; the checksum says this is not the design
     jsr copyfont
     jsr install_tiles
     PTXT 4, 2, s_done
     PTXT 6, 2, s_sum
-    lda d_sum
+    lda d_chk               ; the number the save screen printed
     ldx #7
     ldy #6
     jsr putnum3
     jsr getkey
     jmp main_menu
+dl_bad:
+    PTXT 4, 2, s_dbad
+    jsr getkey
+    jmp main_menu
 
+; Read the header, then walk the image twice: once to compare its XOR with the
+; header's, and only then again to write it over the program. Carry set means
+; the media did not match, and in that case nothing has been written.
 ds_read:
+    jsr drs_head
+    bcs drs_bad
+    lda #0
+    sta d_mode              ; count only
+    jsr drs_walk
+    lda d_sum
+    cmp d_chk
+    bne drs_bad
+    lda #1
+    sta d_mode              ; and now store
+    jsr drs_walk
+    clc
+    rts
+drs_bad:
+    sec
+    rts
+
+drs_head:
     lda #DT
     jsr dseek
     lda #DS
@@ -4109,21 +4141,48 @@ drs_h:
     jsr drbyte
     sta dhead,x
     inx
-    cpx #6
+    cpx #DH_LEN
     bne drs_h
-    ldy #250
+    ldy #249
 drs_hz:
     jsr drbyte
     dey
     bne drs_hz
-    lda dhead
-    sta rem
+    jsr drbyte
+    sta d_chk               ; byte 255: the checksum it was saved with
+    lda dhead               ; and the header has to describe this program
+    cmp #<(enddata-_start)
+    bne drs_hbad
     lda dhead+1
-    sta rem+1
+    cmp #>(enddata-_start)
+    bne drs_hbad
+    ldx #2
+drs_sig:
+    lda dhead,x
+    cmp dhead_init,x        ; "DSGN"
+    bne drs_hbad
+    inx
+    cpx #DH_LEN
+    bne drs_sig
+    clc
+    rts
+drs_hbad:
+    sec
+    rts
+
+; Walk the payload once. d_mode = 0 only adds its XOR up in d_sum; d_mode = 1
+; also copies the bytes over the image.
+drs_walk:
+    lda #0
+    sta d_sum
     lda #<_start
     sta src
     lda #>_start
     sta src+1
+    lda #<(enddata-_start)
+    sta rem
+    lda #>(enddata-_start)
+    sta rem+1
     lda #(DS+1)
     sta sect
     lda #DT
@@ -4141,7 +4200,12 @@ drs_b:
     sta tmp2
     lda rem
     ora rem+1
-    beq drs_skip
+    beq drs_skip            ; padding past the end is not part of the image
+    lda tmp2
+    eor d_sum
+    sta d_sum
+    lda d_mode
+    beq drs_d
     lda tmp2
     ldy #0
     sta (src),y
@@ -5877,6 +5941,7 @@ s_dload:    .byte "LOADING DESIGN FROM DISK...",0
 s_saved:    .byte "DONE - PRESS A KEY",0
 s_done:     .byte "DONE - PRESS A KEY",0
 s_sum:      .byte "SUM:",0
+s_dbad:     .byte "LOAD FAILED - BAD CHECKSUM",0
 s_name:     .byte "DESIGN",0
 s_type:     .byte "G GAME TYPE:",0
 s_tmaze:    .byte "MAZE",0
@@ -7268,8 +7333,7 @@ t63y:
     lda tmp4
     sta dt_exp
     jsr ds_write           ; the design goes out over track 4
-    jsr ds_sum             ; and so does its XOR
-    lda d_sum
+    lda d_sum              ; and its XOR goes into the header
     sta dt_chk
     jsr dt_fill            ; the copy in RAM is wiped
     lda spr
@@ -7280,6 +7344,7 @@ t63y:
     cmp dt_exp
     JNF dt_x4
     jsr ds_read            ; DISK LOAD
+    JCS dt_x0              ; the checksum did not match the header
     jsr script_sum
     lda tmp4
     cmp dt_exp
@@ -7328,6 +7393,9 @@ t63y:
     cmp dt_chk
     JIF dt_x9
     jmp dt_ok
+dt_x0:
+    lda #80
+    jmp dt_bad
 dt_x1:
     lda #71
     jmp dt_bad
@@ -7359,50 +7427,39 @@ dt_bad:
     jmp tfail
 dt_ok:
 
-    ; 65: a byte flipped on the media comes back flipped. DISK LOAD trusts what
-    ; it reads, so the SUM on the screen is the only sign that a disk is bad.
+    ; 65: a whole sector of damage is refused. The load adds up what it reads
+    ; and compares it with the header before it writes anything, so an image
+    ; that does not match leaves RAM exactly as it was.
     lda #65
     sta test_no
     lda #DT
     jsr dseek
-    lda #2                  ; sector 2 holds the image's first 256 bytes
+    lda #2                  ; sector 2: the image's first 256 bytes
     sta $0312
     lda #$a0                ; write sector
     sta $0310
-    lda #$11                ; the one byte we change
-    sta tmp3
-    jsr dwbyte
-    ldx #1
+    ldx #0
 t65_w:
-    lda _start,x            ; the other 255 as RAM has them
+    lda #$5a                ; junk, all of it
     sta tmp3
     jsr dwbyte
     inx
     bne t65_w
-    jsr dt_fill             ; wipe RAM again
+    jsr dt_fill             ; wipe RAM as well
     jsr ds_read
-    lda _start
-    cmp #$11
-    JIF t65_x1              ; the flipped byte did not come back
-    lda spr                 ; the sectors we left alone came back
-    cmp #$a1
+    bcc t65_x1              ; the damaged image was accepted
+    lda spr                 ; nothing was written: the wipe is still there
+    cmp #$5a
     JIF t65_x2
-    lda til
-    cmp #$a1
+    lda _start              ; and the program is the one it was running
+    cmp #$78
     JIF t65_x2
-    jsr ds_sum
-    lda d_sum
-    cmp dt_chk
-    JNF t65_x3              ; the SUM changed, which is the only warning there is
     jmp dt_ok2
 t65_x1:
     lda #81
     jmp t65_bad
 t65_x2:
     lda #82
-    jmp t65_bad
-t65_x3:
-    lda #83
 t65_bad:
     sta test_no
     jmp tfail
@@ -7696,6 +7753,8 @@ trk:        .res 1
 dt_exp:     .res 1            ; the design's XOR before DISK SAVE
 dt_chk:     .res 1            ; the image's XOR, to compare after DISK LOAD
 d_sum:      .res 1            ; the XOR a save writes and a load reads back
+d_chk:      .res 1            ; the XOR the header on the media carries
+d_mode:     .res 1            ; 0: load only counts, 1: load stores
 
 .segment "BSS"
 keys:       .res 8
