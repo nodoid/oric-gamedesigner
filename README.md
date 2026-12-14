@@ -216,11 +216,14 @@ boot sector: command/status at `$0310`, track `$0311`, sector `$0312`, data
 line at `$0318`, where bit 7 low means a byte is ready. Seek is command `$1F`
 with the track in the data register; reads are `$80` and writes `$A0`. The boot
 sector hands over with the latch at `%10000010` — boot EPROM off, BASIC ROM back
-in — so the designer's `CSAVE`/`CLOAD` calls still reach the ROM. The image is
-written to track 4 onwards with a six-byte header (length, `"DSGN"`) in sector
-1 and 256-byte sectors from sector 2, wrapping to the next track after sector 17.
-The design is saved with whole-sector reads and writes only; Oricutron's
-`microdis.rom` boots the generated image with this same code.
+in — so the designer's `CSAVE`/`CLOAD` calls still reach the ROM. Track 4 sector
+1 holds a header (length, `"DSGN"`, one checksum per payload sector, the start
+track of the live copy and the whole image's XOR) and 256-byte sectors follow
+from sector 2, wrapping to the next track after sector 17. A design lives in one
+of two slots, tracks 18 and 26, and every save writes the other one, so a save
+that goes wrong leaves the previous design where it was. The design is saved
+with whole-sector reads and writes only; Oricutron's `microdis.rom` boots the
+generated image with this same code.
 
 `tools/mkdsk.awk` turns the assembled binary into `designer.dsk`: the
 `MFM_DISK` container Oricutron and Euphoric accept (a `MFM_DISK` header plus
@@ -266,7 +269,7 @@ oricutron -m atmos -t build/designer/autotest.tap
 ```
 
 It replaces the keyboard scan with a scripted key stream and the frame wait with
-a counter, runs sixty-three checks through the real engines and stops on `SELF
+a counter, runs sixty-four checks through the real engines and stops on `SELF
 TEST` / `PASS`, or `FAIL n` with the failing state on screen: maze movement and
 pickups, level advance, runner jump and landing, goal advance, invade firing, a
 bullet hit, the parser reading every keyword (including `RES`, `COLLIDE`,
@@ -291,26 +294,26 @@ target holding its cell until a shot is fired and then stepping with the
 formation.
 
 The disk save/load round trip has an image of its own, `disktest.dsk`, because
-writing a design goes over track 4 — the track the boot sector loads the program
-from:
+the test needs a controller in the machine:
 
 ```sh
 oricutron -m atmos -k microdisc -d build/designer/disktest.dsk
 ```
 
-It runs the same sixty-three checks and then a sixty-fourth (`-D DISK_TEST=1`):
+It runs the same sixty-four checks and then a sixty-fifth (`-D DISK_TEST=1`):
 compile a design with a counter, an `AT` threshold, a plain `SPAWN` and a
 `LEVEL 3 SPAWN`, stamp known bytes into the sprites, the tiles and the maps, save
 it with `DISK SAVE`, overwrite the whole copy in RAM, load it back with `DISK
 LOAD`, and compare the text, the threshold, both spawn cells, the stamped
-graphics bytes and the XOR of the image with what went out.
+graphics bytes and the XOR of the image with what went out. It then saves a
+second time and requires the other slot, with the first copy still loading.
 
 `DISK SAVE` and `DISK LOAD` each print that XOR as `SUM:nnn`, and the save keeps
 it in the header sector alongside a checksum for every 256-byte sector. The load
 checks each sector before it uses it, so a bad one prints `LOAD FAILED - BAD
 CHECKSUM` and offers `ESC` for the menu or any other key for another go, instead
-of a quietly wrong design. A sixty-fifth check writes a whole sector of junk over
-track 4 and requires exactly that refusal.
+of a quietly wrong design. A sixty-sixth check writes a whole sector of junk over
+the live copy and requires exactly that refusal.
 
 Two more disk images boot straight into those screens, so they can be looked at
 without pressing a key:

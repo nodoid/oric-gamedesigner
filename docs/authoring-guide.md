@@ -297,11 +297,13 @@ straight into the game with the design you just made.
 
 ### Disk save and load
 
-`9` and `0` drive the disk controller (start Oricutron with `-k microdisc`). The
-save writes the whole running image from track 4 sector 2, then a header sector
-on track 4 sector 1 that describes it; the load reads it back over the program,
-which is safe because the bytes that go out and the bytes that come back are the
-same ones.
+`9` and `0` drive the disk controller (start Oricutron with `-k microdisc`). A
+design lives in one of two slots, tracks 18 and 26, and each save writes the one
+that is not in use, then a header on track 4 sector 1 saying which copy is live.
+So a save that goes wrong (power, a full disk, a finger on the drive) leaves the
+previous design exactly where it was: press `0` and carry on. The load reads the
+image back over the program, which is safe because the bytes that go out and the
+bytes that come back are the same ones.
 
 Both screens print `SUM:nnn`, the XOR of everything written or read, and the
 save keeps that number in the header sector, with a checksum for every 256-byte
@@ -313,10 +315,9 @@ sector stops the load rather than producing a quietly wrong design:
 `ESC` gives up and returns to the menu; any other key tries the disk again, which
 is usually all a dusty disk needs.
 
-Track 4 is also where the boot sector reads the designer from, so `9` on a
-disk-booted designer overwrites the program it is running from — keep the
-designer on tape, or on a disk you do not mind rebuilding (`bash
-tools/build-designer.sh`).
+Saving never touches track 4, where the boot sector reads the designer from, so
+a disk-booted designer can keep saving to the same disk it booted from. The two
+slots mean the copy you saved before last is still there until the next save.
 
 The three tapes in `build/designer/` (`maze.tap`, `run.tap`, `invade.tap`) are
 exactly this: the designer binary built with the sample design baked in and the

@@ -300,8 +300,9 @@ the same on screen:
 | 61 | `LEVEL 2 SPAWN` gives one level an extra enemy the others do not get |
 | 62 | a plain `SPAWN` reaches all three levels' lists |
 | 63 | the script text and the newer tables sit inside the bytes a save copies |
-| 64 | `disktest.dsk` only, with a controller: `DISK SAVE` then `DISK LOAD` returns the text, the `AT` threshold, both level 3 spawn cells, the stamped sprite, tile and map bytes and the image checksum |
-| 65 | `disktest.dsk` only: a whole sector of junk over track 4 is refused — each sector's checksum is compared before its bytes are used, so the load stops and reports the media as bad |
+| 64 | the length and signature a save writes into a header are the ones this build actually needs, so a hand-typed number cannot drift |
+| 65 | `disktest.dsk` only, with a controller: `DISK SAVE` then `DISK LOAD` returns the text, the `AT` threshold, both level 3 spawn cells, the stamped sprite, tile and map bytes and the image checksum, and a second save takes the other slot and loads back the same |
+| 66 | `disktest.dsk` only: a whole sector of junk over the live copy is refused — each sector's checksum is compared before its bytes are used, so the load stops and reports the media as bad |
 
 ## Files
 

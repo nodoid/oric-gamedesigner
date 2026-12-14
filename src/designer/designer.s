@@ -3992,10 +3992,13 @@ disk_save:
     jmp main_menu
 
 ; The media half, without the menu screens: the self test drives this directly.
-; Sector 1 is the header: length, signature, filler, and the XOR of the image
-; in the last byte. The checksum sits in the header, never inside the bytes it
-; describes, so it does not have to describe itself.
-DH_LEN = 6                  ; header bytes: length, signature
+; Track 4 sector 1 is the header: length, signature, one XOR per payload sector,
+; and in the last two bytes the track the live copy starts on and the XOR of the
+; whole image. None of it sits inside the bytes it describes.
+DH_LEN = 6
+DH_SLOT = 254              ; where the design's start track lives in the header
+SLOT_A = 18                ; the two copies: a save always writes the other one
+SLOT_B = 26                  ; header bytes: length, signature
 ds_write:
     ldx #0
 dsc_i:
@@ -4004,6 +4007,15 @@ dsc_i:
     inx
     cpx #DH_LEN
     bne dsc_i
+    jsr ds_cur              ; the copy on the media, if there is one
+    cmp #SLOT_A
+    beq dsc_b               ; it is in A, so this save goes to B
+    lda #SLOT_A
+    jmp dsc_s
+dsc_b:
+    lda #SLOT_B
+dsc_s:
+    sta d_trk               ; the other slot, so a bad save leaves the old one
     lda #<_start
     sta src
     lda #>_start
@@ -4014,7 +4026,7 @@ dsc_i:
     sta rem+1
     lda #(DS+1)
     sta sect
-    lda #DT
+    lda d_trk
     sta trk
     lda #0
     sta d_idx
@@ -4099,7 +4111,7 @@ dwh_t:
     inx
     jmp dwh_t
 dwh_z:
-    cpx #(255-DH_LEN)
+    cpx #(DH_SLOT-DH_LEN)
     beq dwh_c
     lda #0
     sta tmp3
@@ -4107,9 +4119,29 @@ dwh_z:
     inx
     jmp dwh_z
 dwh_c:
+    lda d_trk
+    sta tmp3
+    jsr dwbyte              ; byte 254: where the live copy starts
     lda d_sum
     sta tmp3
     jsr dwbyte              ; byte 255: the whole image's XOR
+    rts
+
+; A = byte 254 of the header sector: the start track of the design already on
+; the media, or whatever a blank disk holds. No checking: ds_read does that.
+ds_cur:
+    lda #DT
+    jsr dseek
+    lda #DS
+    sta $0312
+    lda #$80                ; read sector
+    sta $0310
+    ldx #DH_SLOT
+dsc_w:
+    jsr drbyte
+    dex
+    bne dsc_w
+    jsr drbyte
     rts
 
 disk_load:
@@ -4154,7 +4186,7 @@ ds_read:
     sta rem+1
     lda #(DS+1)
     sta sect
-    lda #DT
+    lda d_trk               ; the header says which copy is live
     sta trk
     lda #0
     sta d_idx
@@ -4265,7 +4297,7 @@ drs_t:
     clc
     adc #DH_LEN
 drs_z:
-    cmp #255
+    cmp #DH_SLOT
     beq drs_zc
     pha
     jsr drbyte
@@ -4275,7 +4307,9 @@ drs_z:
     jmp drs_z
 drs_zc:
     jsr drbyte
-    sta d_chk
+    sta d_trk               ; byte 254: the live copy's start track
+    jsr drbyte
+    sta d_chk               ; byte 255: the whole image's XOR
     clc
     rts
 drs_hbad:
@@ -7332,11 +7366,22 @@ t63z:
     jmp tfail
 t63y:
 
-.ifdef DISK_TEST
-    ; 64: a design pushed through DISK SAVE and DISK LOAD comes back whole.
-    ; Track 4 is also where the boot sector reads the image from, so this test
-    ; overwrites the media it boots from: it is built into its own disk only.
+    ; 64: the length and signature a save writes describe the image this build
+    ; actually is. A number typed in by hand would drift as the program grew
+    ; and make every disk it wrote unreadable.
     lda #64
+    sta test_no
+    lda dhead_init
+    cmp #<(enddata-_start)
+    JIF tfail
+    lda dhead_init+1
+    cmp #>(enddata-_start)
+    JIF tfail
+
+.ifdef DISK_TEST
+    ; 65: a design pushed through DISK SAVE and DISK LOAD comes back whole, and
+    ; the next save goes to the other slot so this copy stays readable.
+    lda #65
     sta test_no
     jsr script_clear
     lda #0
@@ -7443,6 +7488,18 @@ t63y:
     lda map+(MAP_W*MAP_H*LEVELS)-1
     cmp #$b2
     JIF dt_x8
+    lda d_trk               ; a second save must take the other slot
+    sta dt_trk
+    jsr ds_write
+    lda d_trk
+    cmp dt_trk
+    JNF dt_xa
+    jsr ds_read             ; and that copy must be this design too
+    JCS dt_xb
+    jsr script_sum
+    lda tmp4
+    cmp dt_exp
+    JIF dt_xb
     jmp dt_ok
 dt_x0:
     lda #80
@@ -7473,19 +7530,24 @@ dt_x8:
     jmp dt_bad
 dt_x9:
     lda #79
+    jmp dt_bad
+dt_xa:
+    lda #84
+    jmp dt_bad
+dt_xb:
+    lda #85
 dt_bad:
     sta test_no
     jmp tfail
 dt_ok:
 
-    ; 65: a whole sector of damage is refused. The load adds up what it reads
-    ; and compares it with the header before it writes anything, so an image
-    ; that does not match leaves RAM exactly as it was.
-    lda #65
+    ; 66: a whole sector of damage is refused. Each sector is checked before
+    ; its bytes are used, so the load stops and says the media is bad.
+    lda #66
     sta test_no
-    lda #DT
+    lda d_trk               ; the copy the last save went to
     jsr dseek
-    lda #2                  ; sector 2: the image's first 256 bytes
+    lda #2                  ; sector 2: its first 256 bytes
     sta $0312
     lda #$a0                ; write sector
     sta $0310
@@ -7802,11 +7864,13 @@ rem:        .res 2
 sect:       .res 1
 trk:        .res 1
 dt_exp:     .res 1            ; the design's XOR before DISK SAVE
+dt_trk:     .res 1            ; the slot the first of two saves used
 dt_chk:     .res 1            ; the image's XOR, to compare after DISK LOAD
 d_sum:      .res 1            ; the XOR a save writes and a load reads back
 d_chk:      .res 1            ; the XOR the header on the media carries
 d_acc:      .res 1            ; the XOR of the sector in hand
 d_idx:      .res 1            ; which payload sector
+d_trk:      .res 1            ; the track the live copy starts on
 d_cnt:      .res 1            ; how many table bytes the header carries
 
 .segment "BSS"

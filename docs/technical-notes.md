@@ -233,7 +233,8 @@ and `$7F` (all off) for that reason.
 4. `tools/mkdsk.awk` builds the `MFM_DISK` image: track 0 sector 1 is the
    SEDORIC header, sector 2 is the 256-byte boot sector (`src/designer/boot.s`,
    with a 23-byte EPROM header),    sector 3 is the DOS directory, and the program
-   follows from track 4 sector 2 — the same place `DISK SAVE` writes a design.
+   follows from track 4 sector 2. A design is never written there: saves go to
+   one of the two slots at tracks 18 and 26.
 5. The same source is assembled three more times with `-D DEMO_GAME=1|2|3`,
    which sets the `demo_game` byte. At startup `_start` sees it, sets `gametype`
    first and then loads that sample design — `load_template` picks its block by
@@ -285,9 +286,8 @@ map, sets `test_ptr`/`test_frames`, calls the engine, and compares the state
 `FAIL`, the test number and the state values to the screen. When the tests passed
 in a run, the diagnostics stayed: they only appear on failure.
 
-There are sixty-three in the tape and disk builds; the sixty-fourth and
-sixty-fifth live only in `disktest.dsk` (see Verifying), because they need the
-controller. The first six
+There are sixty-four in the tape and disk builds; the sixty-fifth and sixty-sixth
+live only in `disktest.dsk` (see Verifying), because they need the controller. The first six
 cover the engines' play (maze movement and
 pickups, level advance, runner jump and landing, goal advance, invade firing, a
 bullet kill), 7-10 cover the script (the parser reading every keyword including
@@ -354,7 +354,7 @@ screen; the screenshots in `images/` were taken that way. Tape images load at
 real tape speed, so allow about a minute before the game appears.
 
 For the gameplay itself, `autotest.tap` is the check: it boots, runs all
-sixty-three scripted tests through the real engines and stops on `SELF TEST` /
+sixty-four scripted tests through the real engines and stops on `SELF TEST` /
 `PASS`.
 
 The disk transfer was measured separately, with throwaway builds booted from a
@@ -373,20 +373,40 @@ So the controller is not the problem: bytes go out and come back unchanged, and
 the layout `mkdsk.awk` writes (16 sectors on track 4, then 17 per track) is the
 layout the program walks.
 
-A whole design now goes through `DISK SAVE` and `DISK LOAD` too, as check 64 of
+A whole design now goes through `DISK SAVE` and `DISK LOAD` too, as check 65 of
 `disktest.dsk`. That test is an image of its own (`-D AUTOTEST=1 -D DISK_TEST=1`)
-for two reasons: it needs a controller, and saving writes over track 4, which in
-these images is where the boot sector reads the program from. `disk_save` and
-`disk_load` were split so their media half (`ds_write`/`ds_read`) can be driven
-by the test: it exercises the shipped transfer code, not a copy of it.
+because it needs a controller: a save no longer touches the tracks the program
+is loaded from. `disk_save` and `disk_load` were split so their media half
+(`ds_write`/`ds_read`) can be driven by the test: it exercises the shipped
+transfer code, not a copy of it.
 
-Check 64 compiles a design with a counter, an `AT` threshold, a plain `SPAWN` and
+### What is on the disk
+
+| Where | What |
+| --- | --- |
+| track 0 sector 1 | the `"SEDORIC "` name the boot EPROM checks before it runs anything |
+| track 0 sector 2 | the 256-byte boot sector (`boot.s`) |
+| track 0 sector 3 | the DOS build's directory |
+| tracks 4-10 | the designer program, in `designer.dsk` |
+| track 4 sector 1 | the design header, rewritten by every save |
+| tracks 18-24 | slot A: a design, 116 sectors from track 18 sector 2 |
+| tracks 26-32 | slot B: the same, from track 26 sector 2 |
+
+The header is 6 bytes (length, `"DSGN"`), one XOR per payload sector, filler,
+byte 254 with the start track of the live copy and byte 255 with the whole
+image's XOR. A save reads byte 254 to see which slot is live, writes the payload
+into the other one, and rewrites the header last. A save that stops before that
+point leaves the old header pointing at the old copy, which is still intact:
+press `0` and the previous design comes back. That is the undo, and it is why
+check 65 saves twice and requires the second save to take the other slot.
+
+Check 65 compiles a design with a counter, an `AT` threshold, a plain `SPAWN` and
 a `LEVEL 3 SPAWN`, stamps `$a1` and `$b2` at both ends of the sprite, tile and
 map areas, keeps the XOR of the script text, saves, keeps the XOR of the whole
 image, fills `spr..enddata` with `$5a`, reads the design back, and then compares
 the text, `thr_set`/`thr_val`, both of level 3's spawn cells, the six stamped
-graphics bytes and the image XOR. A save writes `enddata-_start` = 29,470 bytes,
-`$0500..$781d` including BSS: the copy the load puts back is byte-identical to
+graphics bytes and the image XOR. A save writes `enddata-_start` = 29,556 bytes,
+`$0500..$7873` including BSS: the copy the load puts back is byte-identical to
 the running code, which is why a self-overwriting load is safe here — and why the
 earlier attempt, which read a *pristine* image over the code, crashed: the BSS
 half of it is not on the media, so the load zeroed the program's variables and
@@ -397,20 +417,19 @@ result as `SUM:nnn`:
 
 ![the disk save screen](images/disk-save.png)
 
-The number is kept on the media too: the save writes it into the last byte of
-the header sector, which holds 6 header bytes, one checksum per payload sector
-(116 of them today), filler, and then that whole-image XOR at byte 255. The
-checksums live in the header, never inside the bytes they describe, so none of
-them has to describe itself — that self-reference is what had kept a checksum
+The checksums live in the header, never inside the bytes they describe, so none
+of them has to describe itself — that self-reference is what had kept a checksum
 off the media before.
 
 `tools/build-designer.sh` checks the header the linker produced against the
 bytes it emitted: `dhead_init`'s two length bytes must equal `enddata-_start`,
 and the sector count must still fit the 128-byte table. Both come from
-`enddata`, and a stale constant would make every disk unreadable.
+`enddata`, and a stale constant would make every disk unreadable. Check 64
+repeats the comparison inside the running image, so a number typed in by hand
+fails the self test as well as the build.
 
-The header also carries **one XOR per 256-byte payload sector**, so `DISK LOAD`
-reads the design once: a sector goes into `dbuf`, its XOR is compared with its
+That per-sector table is what lets `DISK LOAD` read the design **once**: a sector
+goes into `dbuf`, its XOR is compared with its
 table byte, and only a matching sector is copied over the image. The table and
 the buffer live at `$7C00`, outside `_start..enddata`, so a load cannot write
 over them while it runs — which is also why they are not in the `RAM` memory
@@ -421,19 +440,16 @@ A mismatch stops the load there and prints `LOAD FAILED - BAD CHECKSUM`, with
 are already in place; they came from the same media and hold the same program,
 so the machine keeps running long enough to say what went wrong.
 
-The header sector is written **last**, after the payload, because it describes
-it.
-
 ![a load that refuses the media](images/load-failed.png)
 
-Check 65 (`disktest.dsk` only) covers the refusal: it writes a whole sector of
-`$5a` over track 4 sector 2, wipes RAM, loads, and requires carry to come back
+Check 66 (`disktest.dsk` only) covers the refusal: it writes a whole sector of
+`$5a` over the live copy's first sector, wipes RAM, loads, and requires carry to come back
 set with `spr` still holding the wipe and `_start` still holding its first
 instruction.
 
 Demos 6 and 7 exist so those screens can be looked at without a key press:
 `savedisk.dsk` boots to `DISK SAVE`, and `loaddisk.dsk` saves and then shows
-`DISK LOAD`, both with their own boot sectors because they write over track 4.
+`DISK LOAD`, each with its own boot sector and demo byte.
 
 ```sh
 /Applications/Oricutron/oricutron -m atmos -t build/designer/autotest.tap

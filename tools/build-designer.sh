@@ -25,7 +25,7 @@ DH=$(( 16#$(addr .dhead_init) ))
 LEN=$(( END - START ))
 read -r B0 B1 <<< "$(dd if=build/designer/designer.bin bs=1 skip=$(( DH - START )) count=2 2>/dev/null | od -An -v -tu1)"
 if [ "$B0" -ne $(( LEN & 255 )) ] || [ "$B1" -ne $(( LEN >> 8 )) ]; then
-  echo "header length $B1$B0 does not match enddata-_start = $LEN" >&2
+  printf 'header length $%02x%02x does not match enddata-_start = %d\n' "$B1" "$B0" "$LEN" >&2
   exit 1
 fi
 SECTORS=$(( (LEN + 255) / 256 ))
