@@ -301,7 +301,7 @@ the same on screen:
 | 62 | a plain `SPAWN` reaches all three levels' lists |
 | 63 | the script text and the newer tables sit inside the bytes a save copies |
 | 64 | `disktest.dsk` only, with a controller: `DISK SAVE` then `DISK LOAD` returns the text, the `AT` threshold, both level 3 spawn cells, the stamped sprite, tile and map bytes and the image checksum |
-| 65 | `disktest.dsk` only: a whole sector of junk over track 4 is refused — the load verifies the checksum before it writes anything, so RAM keeps the wiped pattern and the program its first byte |
+| 65 | `disktest.dsk` only: a whole sector of junk over track 4 is refused — each sector's checksum is compared before its bytes are used, so the load stops and reports the media as bad |
 
 ## Files
 

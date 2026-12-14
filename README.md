@@ -306,11 +306,11 @@ LOAD`, and compare the text, the threshold, both spawn cells, the stamped
 graphics bytes and the XOR of the image with what went out.
 
 `DISK SAVE` and `DISK LOAD` each print that XOR as `SUM:nnn`, and the save keeps
-it in the header sector. The load reads the design twice: once to check the sum,
-and again to put it in place only if it matches, so a bad sector prints `LOAD
-FAILED - BAD CHECKSUM` instead of a quietly wrong design. A sixty-fifth check
-writes a whole sector of junk over track 4 and requires exactly that refusal,
-with RAM left untouched.
+it in the header sector alongside a checksum for every 256-byte sector. The load
+checks each sector before it uses it, so a bad one prints `LOAD FAILED - BAD
+CHECKSUM` and offers `ESC` for the menu or any other key for another go, instead
+of a quietly wrong design. A sixty-fifth check writes a whole sector of junk over
+track 4 and requires exactly that refusal.
 
 Two more disk images boot straight into those screens, so they can be looked at
 without pressing a key:

@@ -4004,31 +4004,6 @@ dsc_i:
     inx
     cpx #DH_LEN
     bne dsc_i
-    jsr ds_sum              ; how the image will read on the other side
-    lda #DT
-    jsr dseek
-    lda #DS
-    sta $0312
-    lda #$a0                ; write sector
-    sta $0310
-    ldx #0
-dws_h:
-    lda dhead,x
-    sta tmp3
-    jsr dwbyte
-    inx
-    cpx #DH_LEN
-    bne dws_h
-    lda #0
-    ldy #249
-dws_hz:
-    sta tmp3
-    jsr dwbyte
-    dey
-    bne dws_hz
-    lda d_sum
-    sta tmp3
-    jsr dwbyte              ; byte 255: the checksum
     lda #<_start
     sta src
     lda #>_start
@@ -4041,6 +4016,8 @@ dws_hz:
     sta sect
     lda #DT
     sta trk
+    lda #0
+    sta d_idx
 dws_s:
     lda trk
     jsr dseek
@@ -4048,6 +4025,8 @@ dws_s:
     sta $0312
     lda #$a0                ; write sector
     sta $0310
+    lda #0
+    sta d_acc
     ldx #0
 dws_b:
     lda rem
@@ -4071,9 +4050,15 @@ dws_z:
     lda #0
 dws_o:
     sta tmp3
+    eor d_acc
+    sta d_acc
     jsr dwbyte
     inx
     bne dws_b
+    ldy d_idx               ; this sector's XOR joins the header table
+    lda d_acc
+    sta dtbl,y
+    inc d_idx
     lda rem
     ora rem+1
     beq dws_end
@@ -4086,13 +4071,61 @@ dws_o:
     inc trk
     jmp dws_s
 dws_end:
+    lda #DT
+    jsr dseek
+    lda #DS
+    sta $0312
+    lda #$a0                ; the header goes last: it describes what came before
+    sta $0310
+    ldx #0
+dwh_h:
+    lda dhead,x
+    sta tmp3
+    jsr dwbyte
+    inx
+    cpx #DH_LEN
+    bne dwh_h
+    lda #0
+    sta d_sum               ; the whole image's XOR, from the table
+    ldx #0
+dwh_t:
+    cpx d_idx
+    beq dwh_z
+    lda dtbl,x
+    sta tmp3                ; the byte itself
+    eor d_sum
+    sta d_sum
+    jsr dwbyte
+    inx
+    jmp dwh_t
+dwh_z:
+    cpx #(255-DH_LEN)
+    beq dwh_c
+    lda #0
+    sta tmp3
+    jsr dwbyte
+    inx
+    jmp dwh_z
+dwh_c:
+    lda d_sum
+    sta tmp3
+    jsr dwbyte              ; byte 255: the whole image's XOR
     rts
 
 disk_load:
     jsr cls
+dl_try:
     PTXT 2, 2, s_dload
     jsr ds_read
-    bcs dl_bad              ; the checksum says this is not the design
+    bcc dl_ok
+    PTXT 4, 2, s_dbad
+    PTXT 6, 2, s_dretry
+    jsr getkey
+    K 1, $10                ; ESC gives up, anything else has another go
+    JIF dl_menu
+    jsr cls
+    jmp dl_try
+dl_ok:
     jsr copyfont
     jsr install_tiles
     PTXT 4, 2, s_done
@@ -4102,33 +4135,87 @@ disk_load:
     ldy #6
     jsr putnum3
     jsr getkey
-    jmp main_menu
-dl_bad:
-    PTXT 4, 2, s_dbad
-    jsr getkey
+dl_menu:
     jmp main_menu
 
-; Read the header, then walk the image twice: once to compare its XOR with the
-; header's, and only then again to write it over the program. Carry set means
-; the media did not match, and in that case nothing has been written.
+; Sector 1 carries the length, the signature and one XOR per payload sector, so
+; a sector is checked before its bytes are kept: read it into dbuf, compare it
+; with its table byte, then copy. Carry set means the load stopped.
 ds_read:
     jsr drs_head
-    bcs drs_bad
+    JCS drs_bad
+    lda #<_start
+    sta src
+    lda #>_start
+    sta src+1
+    lda #<(enddata-_start)
+    sta rem
+    lda #>(enddata-_start)
+    sta rem+1
+    lda #(DS+1)
+    sta sect
+    lda #DT
+    sta trk
     lda #0
-    sta d_mode              ; count only
-    jsr drs_walk
-    lda d_sum
-    cmp d_chk
+    sta d_idx
+drs_s:
+    lda trk
+    jsr dseek
+    lda sect
+    sta $0312
+    lda #$80                ; read sector
+    sta $0310
+    ldx #0
+    lda #0
+    sta d_acc
+drs_b:
+    jsr drbyte
+    sta dbuf,x
+    eor d_acc
+    sta d_acc
+    inx
+    bne drs_b
+    ldy d_idx
+    lda d_acc
+    cmp dtbl,y              ; does this sector match the header?
     bne drs_bad
+    ldy #0
+drs_c:
+    lda rem
+    ora rem+1
+    beq drs_cend
+    lda dbuf,y
+    sta (src),y
+    lda rem
+    bne drs_c3
+    dec rem+1
+drs_c3:
+    dec rem
+    iny
+    bne drs_c              ; 256 bytes, or the end of the image
+drs_cend:
+    inc src+1               ; every sector starts on a page
+    inc d_idx
+    lda rem
+    ora rem+1
+    beq drs_end
+    inc sect
+    lda sect
+    cmp #18
+    bcc drs_s
     lda #1
-    sta d_mode              ; and now store
-    jsr drs_walk
+    sta sect
+    inc trk
+    jmp drs_s
+drs_end:
     clc
     rts
 drs_bad:
     sec
     rts
 
+; The header: length, "DSGN", one XOR per payload sector, then the whole
+; image's XOR in the last byte of the sector.
 drs_head:
     lda #DT
     jsr dseek
@@ -4143,14 +4230,7 @@ drs_h:
     inx
     cpx #DH_LEN
     bne drs_h
-    ldy #249
-drs_hz:
-    jsr drbyte
-    dey
-    bne drs_hz
-    jsr drbyte
-    sta d_chk               ; byte 255: the checksum it was saved with
-    lda dhead               ; and the header has to describe this program
+    lda dhead               ; the header has to describe this program
     cmp #<(enddata-_start)
     bne drs_hbad
     lda dhead+1
@@ -4164,75 +4244,42 @@ drs_sig:
     inx
     cpx #DH_LEN
     bne drs_sig
+    lda #<(enddata-_start)  ; one table byte per 256-byte sector
+    beq drs_n1
+    lda #>(enddata-_start)
+    clc
+    adc #1
+    jmp drs_n2
+drs_n1:
+    lda #>(enddata-_start)
+drs_n2:
+    sta d_cnt
+    ldx #0
+drs_t:
+    jsr drbyte
+    sta dtbl,x
+    inx
+    cpx d_cnt
+    bne drs_t
+    lda d_cnt               ; then skip the filler to the last byte
+    clc
+    adc #DH_LEN
+drs_z:
+    cmp #255
+    beq drs_zc
+    pha
+    jsr drbyte
+    pla
+    clc
+    adc #1
+    jmp drs_z
+drs_zc:
+    jsr drbyte
+    sta d_chk
     clc
     rts
 drs_hbad:
     sec
-    rts
-
-; Walk the payload once. d_mode = 0 only adds its XOR up in d_sum; d_mode = 1
-; also copies the bytes over the image.
-drs_walk:
-    lda #0
-    sta d_sum
-    lda #<_start
-    sta src
-    lda #>_start
-    sta src+1
-    lda #<(enddata-_start)
-    sta rem
-    lda #>(enddata-_start)
-    sta rem+1
-    lda #(DS+1)
-    sta sect
-    lda #DT
-    sta trk
-drs_s:
-    lda trk
-    jsr dseek
-    lda sect
-    sta $0312
-    lda #$80                ; read sector
-    sta $0310
-    ldx #0
-drs_b:
-    jsr drbyte
-    sta tmp2
-    lda rem
-    ora rem+1
-    beq drs_skip            ; padding past the end is not part of the image
-    lda tmp2
-    eor d_sum
-    sta d_sum
-    lda d_mode
-    beq drs_d
-    lda tmp2
-    ldy #0
-    sta (src),y
-    inc src
-    bne drs_d
-    inc src+1
-drs_d:
-    lda rem
-    bne drs_d2
-    dec rem+1
-drs_d2:
-    dec rem
-drs_skip:
-    inx
-    bne drs_b
-    lda rem
-    ora rem+1
-    beq drs_end
-    inc sect
-    lda sect
-    cmp #18
-    bcc drs_s
-    lda #1
-    sta sect
-    inc trk
-    jmp drs_s
-drs_end:
     rts
 
 ; A = the XOR of the bytes a save writes (_start..enddata), also left in d_sum.
@@ -5942,6 +5989,7 @@ s_saved:    .byte "DONE - PRESS A KEY",0
 s_done:     .byte "DONE - PRESS A KEY",0
 s_sum:      .byte "SUM:",0
 s_dbad:     .byte "LOAD FAILED - BAD CHECKSUM",0
+s_dretry:   .byte "ESC GIVES UP  ANY KEY RETRIES",0
 s_name:     .byte "DESIGN",0
 s_type:     .byte "G GAME TYPE:",0
 s_tmaze:    .byte "MAZE",0
@@ -7345,6 +7393,13 @@ t63y:
     JNF dt_x4
     jsr ds_read            ; DISK LOAD
     JCS dt_x0              ; the checksum did not match the header
+    lda spr
+    cmp #$a1
+    JIF dt_x8
+    jsr ds_sum             ; and the whole image has to be the one we saved
+    lda d_sum
+    cmp dt_chk
+    JIF dt_x9
     jsr script_sum
     lda tmp4
     cmp dt_exp
@@ -7388,10 +7443,6 @@ t63y:
     lda map+(MAP_W*MAP_H*LEVELS)-1
     cmp #$b2
     JIF dt_x8
-    jsr ds_sum             ; and so did the checksum the save screen showed
-    lda d_sum
-    cmp dt_chk
-    JIF dt_x9
     jmp dt_ok
 dt_x0:
     lda #80
@@ -7754,7 +7805,9 @@ dt_exp:     .res 1            ; the design's XOR before DISK SAVE
 dt_chk:     .res 1            ; the image's XOR, to compare after DISK LOAD
 d_sum:      .res 1            ; the XOR a save writes and a load reads back
 d_chk:      .res 1            ; the XOR the header on the media carries
-d_mode:     .res 1            ; 0: load only counts, 1: load stores
+d_acc:      .res 1            ; the XOR of the sector in hand
+d_idx:      .res 1            ; which payload sector
+d_cnt:      .res 1            ; how many table bytes the header carries
 
 .segment "BSS"
 keys:       .res 8
@@ -7912,3 +7965,9 @@ evt_tab:    .res (EVT_MAX*3)
 cfg_tab:    .res 19
 script:     .res (SCRIPT_LINES*SCRIPT_W)
 enddata:
+
+.segment "BUF"
+; Outside the saved image, so a load cannot write over them: the per-sector
+; checksums and the buffer a sector is checked in before it is kept.
+dtbl:       .res 128
+dbuf:       .res 256

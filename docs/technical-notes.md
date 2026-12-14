@@ -223,7 +223,10 @@ and `$7F` (all off) for that reason.
 `tools/build-designer.sh` is the whole pipeline, with no JavaScript:
 
 1. `tools/mktemplates.awk` writes `build/designer/templates.inc`.
-2. `ca65`/`ld65` assemble and link `src/designer/designer.s` at `$0500`.
+2. `ca65`/`ld65` assemble and link `src/designer/designer.s` at `$0500`, then
+   read the `.lbl` back to check the disk header: the length `dhead_init` carries
+   must be `enddata-_start`, and the per-sector table must still fit in the
+   header sector. The build stops with an explanation if either is wrong.
 3. `tools/mktap.sh` wraps the binary in a TAP: three `$16` leader bytes, a `$24`
    sync, a 9-byte header (type `$80`, autorun `$C7`, end and start addresses),
    the NUL-terminated name and the data.
@@ -382,8 +385,8 @@ a `LEVEL 3 SPAWN`, stamps `$a1` and `$b2` at both ends of the sprite, tile and
 map areas, keeps the XOR of the script text, saves, keeps the XOR of the whole
 image, fills `spr..enddata` with `$5a`, reads the design back, and then compares
 the text, `thr_set`/`thr_val`, both of level 3's spawn cells, the six stamped
-graphics bytes and the image XOR. A save writes `enddata-_start` = 29,312 bytes,
-`$0500..$777f` including BSS: the copy the load puts back is byte-identical to
+graphics bytes and the image XOR. A save writes `enddata-_start` = 29,470 bytes,
+`$0500..$781d` including BSS: the copy the load puts back is byte-identical to
 the running code, which is why a self-overwriting load is safe here — and why the
 earlier attempt, which read a *pristine* image over the code, crashed: the BSS
 half of it is not on the media, so the load zeroed the program's variables and
@@ -395,19 +398,31 @@ result as `SUM:nnn`:
 ![the disk save screen](images/disk-save.png)
 
 The number is kept on the media too: the save writes it into the last byte of
-the header sector — 6 header bytes, 249 filler, byte 255 the checksum. It lives
-in the header, never inside the image it describes, so it does not have to
-describe the byte it sits in; that self-reference is what had kept a checksum
+the header sector, which holds 6 header bytes, one checksum per payload sector
+(116 of them today), filler, and then that whole-image XOR at byte 255. The
+checksums live in the header, never inside the bytes they describe, so none of
+them has to describe itself — that self-reference is what had kept a checksum
 off the media before.
 
-`DISK LOAD` therefore walks the payload **twice**. The first pass adds up the XOR
-without storing anything; the second stores it only if that number matches byte
-255, the length and the `DSGN` signature describe this program. A mismatch
-prints `LOAD FAILED - BAD CHECKSUM` and leaves RAM — including the code the load
-would otherwise have written over — exactly as it was. The alternative, checking
-after the copy, would notice a bad sector only once the program had already been
-replaced by it. Walking 29,312 bytes adds a pause of roughly a second to either
-screen, next to the longer write and the doubled read.
+`tools/build-designer.sh` checks the header the linker produced against the
+bytes it emitted: `dhead_init`'s two length bytes must equal `enddata-_start`,
+and the sector count must still fit the 128-byte table. Both come from
+`enddata`, and a stale constant would make every disk unreadable.
+
+The header also carries **one XOR per 256-byte payload sector**, so `DISK LOAD`
+reads the design once: a sector goes into `dbuf`, its XOR is compared with its
+table byte, and only a matching sector is copied over the image. The table and
+the buffer live at `$7C00`, outside `_start..enddata`, so a load cannot write
+over them while it runs — which is also why they are not in the `RAM` memory
+area of `designer.cfg` but in `BUF`.
+
+A mismatch stops the load there and prints `LOAD FAILED - BAD CHECKSUM`, with
+`ESC` for the menu and any other key for another go. Sectors before the bad one
+are already in place; they came from the same media and hold the same program,
+so the machine keeps running long enough to say what went wrong.
+
+The header sector is written **last**, after the payload, because it describes
+it.
 
 ![a load that refuses the media](images/load-failed.png)
 

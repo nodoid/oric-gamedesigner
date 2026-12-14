@@ -298,18 +298,20 @@ straight into the game with the design you just made.
 ### Disk save and load
 
 `9` and `0` drive the disk controller (start Oricutron with `-k microdisc`). The
-save writes a header sector on track 4 followed by the whole running image; the
-load reads it back over the program, which is safe because the bytes that go out
-and the bytes that come back are the same ones.
+save writes the whole running image from track 4 sector 2, then a header sector
+on track 4 sector 1 that describes it; the load reads it back over the program,
+which is safe because the bytes that go out and the bytes that come back are the
+same ones.
 
 Both screens print `SUM:nnn`, the XOR of everything written or read, and the
-save keeps that number in the header sector. `DISK LOAD` reads the design twice:
-once to check the sum, and again to put it in place only when it matches, so a
-bad sector stops the load rather than producing a quietly wrong design:
+save keeps that number in the header sector, with a checksum for every 256-byte
+sector alongside it. `DISK LOAD` checks each sector before it uses it, so a bad
+sector stops the load rather than producing a quietly wrong design:
 
 ![a load that refuses the media](images/load-failed.png)
 
-That is also why loading takes about twice as long as writing the same design.
+`ESC` gives up and returns to the menu; any other key tries the disk again, which
+is usually all a dusty disk needs.
 
 Track 4 is also where the boot sector reads the designer from, so `9` on a
 disk-booted designer overwrites the program it is running from — keep the

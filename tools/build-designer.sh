@@ -14,6 +14,27 @@ ca65 -t none -I src/designer -I build/designer -g -o build/designer/designer.o s
 ld65 -C src/designer/designer.cfg -o build/designer/designer.bin \
      -Ln build/designer/designer.lbl build/designer/designer.o
 
+# The header sector a save writes carries the image length and one checksum per
+# 256-byte sector, both derived from enddata: a stale constant would make every
+# disk unreadable, so check the linker's answer against the bytes it emitted.
+LBL=build/designer/designer.lbl
+addr() { awk -v s="$1" '$3==s {print $2; exit}' "$LBL"; }
+START=$(( 16#$(addr ._start) ))
+END=$(( 16#$(addr .enddata) ))
+DH=$(( 16#$(addr .dhead_init) ))
+LEN=$(( END - START ))
+read -r B0 B1 <<< "$(dd if=build/designer/designer.bin bs=1 skip=$(( DH - START )) count=2 2>/dev/null | od -An -v -tu1)"
+if [ "$B0" -ne $(( LEN & 255 )) ] || [ "$B1" -ne $(( LEN >> 8 )) ]; then
+  echo "header length $B1$B0 does not match enddata-_start = $LEN" >&2
+  exit 1
+fi
+SECTORS=$(( (LEN + 255) / 256 ))
+if [ "$SECTORS" -gt 128 ]; then
+  echo "the header's sector table holds 128 entries, the image needs $SECTORS" >&2
+  exit 1
+fi
+echo "header: $LEN bytes, $SECTORS sectors, table fits"
+
 # src/designer/font.bin is a source file: the 1024-byte charset the app installs.
 bash tools/mktap.sh build/designer/designer.bin build/designer/designer.tap
 
